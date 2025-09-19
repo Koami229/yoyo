@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Expert Pronostics Multi-Sports</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+  body{background:#f6f9fc;font-family:Inter,system-ui,Arial;margin:12px}
+  .card{border-radius:10px;box-shadow:0 8px 30px rgba(12,30,60,0.06);padding:12px;margin-bottom:12px}
+  .small-muted{color:#6c757d;font-size:.9rem}
+</style>
+</head>
+<body>
+<div class="container">
+  <h3 class="mb-3">⚡ Expert Pronostics Multi-Sports</h3>
+
+  <div class="card mb-3">
+    <h5>Configuration</h5>
+    <select id="sportSelect" class="form-select form-select-sm mb-2">
+      <option value="football">Football</option>
+      <option value="basketball">Basketball</option>
+      <option value="tennis">Tennis</option>
+    </select>
+    <button id="btnFetchNow" class="btn btn-primary btn-sm">Récupérer matchs d’aujourd’hui</button>
+    <div class="mt-2 small-muted">Mode actuel : via ton backend sécurisé</div>
+    <div class="small-muted">Dernière récupération : <span id="lastFetch">—</span></div>
+  </div>
+
+  <div class="card" id="predCard" style="display:none;">
+    <h5>Pronostics</h5>
+    <div id="predictionsList"></div>
+  </div>
+
+  <div class="card" id="detailCard" style="display:none;">
+    <h6>Détail & explication</h6>
+    <pre id="detailInfo"></pre>
+    <div id="explainBars"></div>
+  </div>
+</div>
+
+<script>
+// ============ Utils ============
+function sig(x){ return 1/(1+Math.exp(-x)); }
+function fmtPct(x){ return (x*100).toFixed(1)+'%'; }
+
+// ============ Normalisation ============
+function normalizeFootball(item){
+  return {
+    id: String(item.fixture.id),
+    league: item.league?.name,
+    home: item.teams?.home?.name,
+    away: item.teams?.away?.name,
+    homeId: item.teams?.home?.id,
+    awayId: item.teams?.away?.id,
+    city: item.fixture?.venue?.city || "Paris",
+    date: (item.fixture.date||'').slice(0,10),
+    sport: "Football",
+    importance: Math.random()*0.5+0.5
+  };
+}
+function normalizeBasket(item){
+  return {
+    id: String(item.id),
+    league: item.league?.name,
+    home: item.teams?.home?.name,
+    away: item.teams?.visitors?.name,
+    homeId: item.teams?.home?.id,
+    awayId: item.teams?.visitors?.id,
+    city: item.arena?.city || "Los Angeles",
+    date: (item.date||'').slice(0,10),
+    sport: "Basketball",
+    importance: Math.random()*0.5+0.5
+  };
+}
+function normalizeTennis(item){
+  return {
+    id: String(item.id),
+    league: item.tournament?.name,
+    home: item.teams?.home?.name,
+    away: item.teams?.away?.name,
+    homeId: item.teams?.home?.id,
+    awayId: item.teams?.away?.id,
+    city: item.tournament?.city || "New York",
+    date: (item.date||'').slice(0,10),
+    sport: "Tennis",
+    importance: Math.random()*0.5+0.5
+  };
+}
+
+// ============ API calls vers ton backend ============
+async function fetchFixtures(sport){
+  const resp = await fetch(`/api/fixtures?sport=${sport}`);
+  if(!resp.ok) throw new Error("Erreur proxy fixtures");
+  const json = await resp.json();
+  let arr = json.data.response || json.data; // dépend du sport
+  if(sport==="football") return arr.map(normalizeFootball);
+  if(sport==="basketball") return arr.map(normalizeBasket);
+  if(sport==="tennis") return arr.map(normalizeTennis);
+  return [];
+}
+
+async function fetchInjuries(teamId){
+  const resp=await fetch(`/api/injuries?team=${teamId}`);
+  if(!resp.ok) return 0;
+  const json=await resp.json();
+  return (json.data.response||[]).length;
+}
+
+async function fetchForm(teamId){
+  const resp=await fetch(`/api/form?team=${teamId}&last=5`);
+  if(!resp.ok) return 0;
+  const json=await resp.json();
+  const games=json.data.response||[];
+  if(!games.length) return 0;
+  const wins=games.filter(g=>g.teams?.home?.winner || g.teams?.away?.winner).length;
+  return wins/games.length;
+}
+
+async function fetchWeather(city){
+  const resp=await fetch(`/api/weather?city=${encodeURIComponent(city)}`);
+  if(!resp.ok) return {desc:"N/A",temp:20,impact:0};
+  const json=await resp.json();
+  const data=json.data;
+  const desc=data.weather?.[0]?.description||"N/A";
+  const temp=data.main?.temp||20;
+  let impact=0;
+  if(desc.includes("pluie")||desc.includes("rain")) impact-=0.2;
+  if(temp>30) impact-=0.1;
+  if(temp<5) impact-=0.1;
+  return {desc,temp,impact};
+}
+
+// ============ Scoring ============
+function scoreMatch(m,weather,injuries,formDiff){
+  const raw=(Math.random()-0.5)*2 + (weather?.impact||0) - (injuries*0.05) + (formDiff*0.5);
+  const prob=sig(raw*2);
+  return {
+    probHome:prob, rawScore:raw, weather, injuries, formDiff,
+    contribs:{
+      stats:(Math.random()-0.5)/2,
+      physio:(Math.random()-0.5)/2,
+      dyn:formDiff*0.5,
+      injuries:-injuries*0.05,
+      weather:weather?.impact||0,
+      importance:m.importance/2
+    }
+  };
+}
+
+// ============ UI ============
+let PREDICTIONS=[];
+function renderPredictions(){
+  const cont=document.getElementById("predictionsList");
+  if(!PREDICTIONS.length){document.getElementById("predCard").style.display="none";return;}
+  document.getElementById("predCard").style.display="block";
+  cont.innerHTML=PREDICTIONS.map(p=>{
+    return `<div data-id="${p.matchId}" style="cursor:pointer;padding:8px;border-bottom:1px solid #eee">
+      <strong>${p.home}</strong> vs <strong>${p.away}</strong> (${p.league}, ${p.sport})<br>
+      Proba domicile: <span class="badge bg-success">${fmtPct(p.probHome)}</span>
+      <div class="small-muted">Météo: ${p.weather.desc}, ${p.weather.temp}°C | Blessés: ${p.injuries} | Forme: ${(p.formDiff*100).toFixed(0)}%</div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll("#predictionsList [data-id]").forEach(el=>{
+    el.onclick=()=>showDetail(el.getAttribute("data-id"));
+  });
+}
+
+function showDetail(id){
+  const p=PREDICTIONS.find(x=>x.matchId===id); if(!p) return;
+  document.getElementById("detailCard").style.display="block";
+  document.getElementById("detailInfo").textContent=
+    `${p.home} vs ${p.away}\n(${p.sport})\nProba: ${fmtPct(p.probHome)}\nScore brut: ${p.rawScore.toFixed(2)}\nMétéo: ${p.weather.desc}, ${p.weather.temp}°C\nBlessés: ${p.injuries}\nForme (diff): ${(p.formDiff*100).toFixed(0)}%`;
+  const ex=document.getElementById("explainBars");
+  ex.innerHTML=Object.keys(p.contribs).map(k=>{
+    const v=p.contribs[k]; const w=Math.round(Math.abs(v)*100);
+    const color=v>=0?"#0d6efd":"#ff6b6b";
+    return `<div class="d-flex align-items-center mb-1">
+      <div style="width:100px" class="small-muted">${k}</div>
+      <div style="flex:1;height:10px;background:#eee;margin:0 8px;position:relative;">
+        <div style="background:${color};height:100%;width:${w}%"></div>
+      </div>
+      <div style="width:50px;text-align:right">${v.toFixed(2)}</div>
+    </div>`;
+  }).join("");
+}
+
+// ============ Action ============
+document.getElementById("btnFetchNow").onclick=async()=>{
+  const sport=document.getElementById("sportSelect").value;
+  try{
+    const matches=await fetchFixtures(sport);
+    PREDICTIONS=[];
+    for(const m of matches){
+      const [w,injHome,injAway,formHome,formAway]=await Promise.all([
+        fetchWeather(m.city),
+        fetchInjuries(m.homeId),
+        fetchInjuries(m.awayId),
+        fetchForm(m.homeId),
+        fetchForm(m.awayId)
+      ]);
+      const totalInj=injHome+injAway;
+      const formDiff=formHome-formAway;
+      const s=scoreMatch(m,w,totalInj,formDiff);
+      PREDICTIONS.push({matchId:m.id,...m,...s});
+    }
+    renderPredictions();
+    document.getElementById("lastFetch").textContent=new Date().toLocaleString();
+  }catch(e){
+    alert("Erreur: "+e.message); console.error(e);
+  }
+};
+</script>
+</body>
+</html>
